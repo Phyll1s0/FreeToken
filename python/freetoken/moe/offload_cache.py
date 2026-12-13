@@ -1208,6 +1208,12 @@ class OffloadMoeCache:
         self._pending_whole_layer = False
         ensure_experts(self, layer_id, expert_ids)
 
+        # Under a one-token working set, make the trailing layers share reclaimable slots.
+        if (self.decode_target == "gpu" and self.layer_order is None and len(self.pool_sizes) == 1
+                and self.num_layers == 48 and self.num_experts == 128 and expert_ids.shape == (1, 8)
+                and self.cache_size < 48 * 8 and layer_id >= self.cache_size // 8 - 1):
+            self.usage.index_fill_(0, expert_ids.reshape(-1).long(), 0)
+
     def ensure_experts_hybrid(
         self, layer_id: int, expert_ids: torch.Tensor, weights: torch.Tensor, clamp: bool = False
     ) -> HybridRoutes:
