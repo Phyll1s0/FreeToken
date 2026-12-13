@@ -1141,6 +1141,19 @@ class OffloadMoeCache:
         for piece in query.split(ENSURE_QUERY_WIDTH):
             ensure_experts(self, layer_id, piece, record_stats=False)
             self.copy_missing()
+        # Experiment: change only the LRU order of experts left after this chunk.
+        if self.layer_order is None and len(self.pool_sizes) == 1 and self.num_experts == 128:
+            if layer_id == 0:
+                self._chunk_counts = torch.zeros_like(self.slot_for_id, dtype=torch.int32)
+            flat = topk_ids.reshape(-1).long()
+            self._chunk_counts[layer_id].scatter_add_(0, flat, torch.ones_like(flat, dtype=torch.int32))
+            if layer_id == self.num_layers - 1:
+                counts = self._chunk_counts
+                score = 127 * counts // counts.amax(1, keepdim=True).clamp_min(1) + 1
+                ids = self.id_of_slot.clamp_min(0).long()
+                touched = (self.id_of_slot >= 0) & (counts.flatten()[ids] > 0)
+                self.usage.copy_(torch.where(touched, self.step + score.flatten()[ids], self.usage))
+                self.step.add_(128)
         return self.slot_for_id[layer_id][topk_ids.long()]
 
     def ensure_experts(self, layer_id: int, expert_ids: torch.Tensor) -> None:
