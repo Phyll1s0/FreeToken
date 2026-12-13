@@ -1208,6 +1208,18 @@ class OffloadMoeCache:
         self._pending_whole_layer = False
         ensure_experts(self, layer_id, expert_ids)
 
+        # Leave enough slots for one full layer, retaining higher-ranked routes in the rest.
+        if (self.decode_target == "gpu" and not self.cpu_layer_ids and self.layer_order is None
+                and expert_ids.ndim == 2 and expert_ids.shape[0] == 1):
+            pool = self.pool_of_layer[layer_id]
+            layers, slots, k = self.pool_of_layer.count(pool), self.pool_sizes[pool], expert_ids.shape[1]
+            if layers > 1 and k <= slots < layers * k:
+                keep, extra = divmod(slots - k, layers - 1)
+                i = self.pool_of_layer[:layer_id].count(pool)
+                keep += (i + 1) * extra // layers - i * extra // layers
+                if keep < k:
+                    self.pool_state(layer_id)[1].index_fill_(0, expert_ids[0, keep:].long(), 0)
+
     def ensure_experts_hybrid(
         self, layer_id: int, expert_ids: torch.Tensor, weights: torch.Tensor, clamp: bool = False
     ) -> HybridRoutes:
