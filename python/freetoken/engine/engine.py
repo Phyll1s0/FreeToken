@@ -795,6 +795,12 @@ class Engine:
         if config.speculative_algorithm is not None:
             _spec_runner().prepare_target(config, self.model)
         finalize_quant(self.model)
+        if os.getenv("FREETOKEN_PACK_BF16_HEAD") == "1" and config.speculative_algorithm is None:
+            from freetoken.kernel.bf16_head import pack_head
+
+            head = getattr(self.model, "lm_head", None)
+            if head is not None:
+                head.packed_logits = pack_head(head)
         if resident:
             self._load_resident_experts(config, resident)
 
