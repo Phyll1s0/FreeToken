@@ -28,6 +28,7 @@ def legacy_bank_names(quant_format: str) -> dict[str, str]:
 # (kind, kernel) <-> the quant_format tag
 LEGACY_FORMAT = {
     (QuantKind.NONE, "fused"): "bf16",
+    (QuantKind.AWQ, "triton"): "awq",
     (QuantKind.FP8_BLOCK, "triton"): "fp8_block",
     (QuantKind.NVFP4, "triton"): "nvfp4",
     # same banks as triton, plus the resident input scales; a "nvfp4" file reads back as triton

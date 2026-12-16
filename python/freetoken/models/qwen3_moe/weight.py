@@ -199,6 +199,62 @@ class _DenseReader:
         return out
 
 
+def _awq_dense(tensors):
+    """Restore AWQ GEMM dense projections before the existing QKV merge. Triples can span files."""
+    pending = {}
+    for name, tensor in tensors:
+        base, _, role = name.rpartition(".")
+        if role not in ("qweight", "qzeros", "scales"):
+            yield name, tensor
+            continue
+
+        group = pending.setdefault(base, {})
+        group[role] = tensor
+        if len(group) < 3:
+            continue
+        del pending[base]
+        q, z, scale = group["qweight"], group["qzeros"], group["scales"]
+        k, packed = q.shape
+        if (q.dtype != torch.int32 or z.dtype != torch.int32 or scale.dtype != torch.float16
+                or k % 128 or z.shape != (k // 128, packed) or scale.shape != (k // 128, 8 * packed)):
+            raise ValueError(f"Invalid AWQ GEMM group for {base}")
+        shift = torch.tensor([0, 16, 4, 20, 8, 24, 12, 28], device=q.device, dtype=torch.int32)
+        codes = ((q[..., None] >> shift) & 15).view(k // 128, 128, -1)
+        zeros = ((z[..., None] >> shift) & 15).view(k // 128, 1, -1)
+        weight = ((codes - zeros) * scale[:, None]).view(k, -1)
+        yield base + ".weight", weight.t().contiguous()
+    if pending:
+        raise ValueError(f"Missing AWQ tensor for {next(iter(pending))}")
+
+
+def iter_expert_pieces(model_path, config, kind, *, layers=None, parallel=False, workers=8, chunk=8 << 20):
+    if kind is not QuantKind.AWQ:
+        return None
+    from freetoken.models.weight import iter_expert_tensors_parallel
+    from freetoken.moe.expert_pieces import per_expert_pieces
+
+    pattern = re.compile(_EXPERT_KEY_RE.format(kinds="qweight|qzeros|scales"))
+    suffix = {"qweight": "", "qzeros": "_zero", "scales": "_scale"}
+
+    def locate(name):
+        m = pattern.match(name.removeprefix("language_model."))
+        if m is None or (layers is not None and int(m["layer"]) not in layers):
+            return None
+        role = m["proj"].removesuffix("_proj") + suffix[m["kind"]]
+        return int(m["layer"]), int(m["expert"]), role
+
+    def serial():
+        for file in iter_weight_files(model_path):
+            with safetensors.safe_open(file, framework="pt", device="cpu") as f:
+                for name in f.keys():
+                    if locate(name) is not None:
+                        yield name, f.get_tensor(name)
+
+    source = iter_expert_tensors_parallel(model_path, lambda n: locate(n) is not None,
+                                          workers=workers, chunk=chunk) if parallel else serial()
+    return per_expert_pieces(source, locate, tensors_per_expert=9)
+
+
 def iter_weights(
     model_path: str,
     device: torch.device,
@@ -209,7 +265,7 @@ def iter_weights(
     hf_config = cached_load_hf_config(model_path)
     config = parse_config(hf_config)
 
-    if config.expert_quant == "none":
+    if config.expert_quant in ("none", "awq"):
         def tensors() -> Iterator[tuple[str, torch.Tensor]]:
             for file in tqdm(
                 iter_weight_files(model_path),
@@ -227,7 +283,7 @@ def iter_weights(
                         yield name, f.get_tensor(raw_name)
 
         merged = iter_merged_tensors(
-            tensors(),
+            _awq_dense(tensors()) if config.expert_quant == "awq" else tensors(),
             _MERGE_RULES,
             model_name="qwen3_moe",
         )
@@ -312,4 +368,4 @@ def nvfp4_expert_spec(model_path: str, config) -> Nvfp4ExpertSourceSpec:
     )
 
 
-__all__ = ["iter_weights", "iter_weights_parallel", "nvfp4_expert_spec"]
+__all__ = ["iter_expert_pieces", "iter_weights", "iter_weights_parallel", "nvfp4_expert_spec"]

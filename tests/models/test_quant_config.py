@@ -632,6 +632,9 @@ def _expected_kinds(suffixes: set[str], tensors: dict[str, dict], module: str) -
         scale = (tensors.get(f"{module}.w13_weight_scale") or {}).get("dtype")
         return {QuantKind.MXFP8} if scale == "U8" else {QuantKind.NVFP4, QuantKind.MXFP8} if scale is None else {QuantKind.NONE}
     s = suffixes - _META_SUFFIXES
+    # The AWQ reader expands dense projections and leaves routed experts packed.
+    if ".experts." in module and {"qweight", "qzeros", "scales"} <= s:
+        return {QuantKind.AWQ}
     if not s & {"weight", "weight_packed", "gate_up_proj_blocks"} or not s & _QUANT_SUFFIXES:
         return {QuantKind.NONE}
     if "weight_packed" in s or "weight_scale_2" in s:

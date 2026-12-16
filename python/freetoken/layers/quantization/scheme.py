@@ -21,6 +21,7 @@ class QuantKind(Enum):
     INT8_GROUP = "int8_group"
     NVFP4 = "nvfp4"
     MXFP4 = "mxfp4"
+    AWQ = "awq"
     GGUF = "gguf"
     DF11 = "df11"
 
