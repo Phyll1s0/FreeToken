@@ -22,29 +22,22 @@ def _unpack_fp4x4(word, lut_ptr):
             tl.load(lut_ptr + ((word >> 12) & 15)),
         )
     # For the eight E2M1 magnitudes, bytes 0 and 1 of FP32 are zero.
-    # Select bytes 2 and 3 for all four nibbles, then insert each sign bit.
+    # Extend the four sign bits into bytes, merge them once, then interleave the two high bytes.
     return tl.inline_asm_elementwise(
         """{
-        .reg .b32 i, h, l, p, s, a, b, c, d;
+        .reg .b32 i, h, l, s, t, p, q;
         and.b32 i, $4, 0x7777;
         prmt.b32 l, 0xc0800000, 0xc0804000, i;
         prmt.b32 h, 0x3f3f3f00, 0x40404040, i;
-        prmt.b32 p, l, h, 0x40cc;
-        shl.b32 s, $4, 28;
-        lop3.b32 a, s, 0x80000000, p, 0xea;
-        prmt.b32 p, l, h, 0x51cc;
-        shl.b32 s, $4, 24;
-        lop3.b32 b, s, 0x80000000, p, 0xea;
-        prmt.b32 p, l, h, 0x62cc;
-        shl.b32 s, $4, 20;
-        lop3.b32 c, s, 0x80000000, p, 0xea;
-        prmt.b32 p, l, h, 0x73cc;
-        shl.b32 s, $4, 16;
-        lop3.b32 d, s, 0x80000000, p, 0xea;
-        mov.b32 $0, a;
-        mov.b32 $1, b;
-        mov.b32 $2, c;
-        mov.b32 $3, d;
+        shl.b32 t, $4, 4;
+        prmt.b32 s, $4, t, 0x9d8c;
+        lop3.b32 h, s, 0x80808080, h, 0xea;
+        prmt.b32 p, l, h, 0x5140;
+        prmt.b32 q, l, h, 0x7362;
+        shl.b32 $0, p, 16;
+        and.b32 $1, p, 0xffff0000;
+        shl.b32 $2, q, 16;
+        and.b32 $3, q, 0xffff0000;
         }""",
         constraints="=r,=r,=r,=r,r",
         args=[word],
