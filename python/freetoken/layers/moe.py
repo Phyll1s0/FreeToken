@@ -334,6 +334,18 @@ class OffloadMoELayer(MoELayer):
             return self._decode_hybrid(cache, hidden_states, topk_weights, topk_ids)
         cache.ensure_experts(self.layer_id, topk_ids)
         cache.copy_missing()
+        if topk_ids.shape[0] == 1 and not cache.cpu_layer_ids and cache.layer_order is None:
+            pool = cache.pool_of_layer[self.layer_id]
+            layers = cache.pool_of_layer.count(pool)
+            slots, k = cache.pool_sizes[pool], topk_ids.shape[1]
+            if k <= slots < layers * k:
+                # Reserve k slots for the current layer. Share the rest across the other layers.
+                keep, extra = divmod(slots - k, layers - 1)
+                i = cache.pool_of_layer[:self.layer_id].count(pool)
+                keep += (i + 1) * extra // layers - i * extra // layers
+                # External routers need not sort their weights. The slots stay valid until eviction.
+                low = topk_weights[0].argsort()[: k - keep]
+                cache.pool_state(self.layer_id)[1].index_fill_(0, topk_ids[0, low].long(), 0)
         return self._expert_gemm(
             cache,
             hidden_states,
