@@ -181,9 +181,8 @@ class ParallelLMHead(VocabParallelEmbedding):
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:
         """``num_embeddings`` logits for each row of ``x``; reads no batch state."""
-        if (self.packed_logits is not None and x.shape == (1, self.in_features)
-                and x.dtype == torch.bfloat16 and x.device == self.weight.device):
-            return self.packed_logits(x)
+        if self.packed_logits is not None:
+            return self.packed_logits(self, x)
         if self.tied_embedding is not None:
             logits = self.tied_embedding.quant_method.logits(self.tied_embedding, x, self.bias)
         else:

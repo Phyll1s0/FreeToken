@@ -800,7 +800,7 @@ class Engine:
 
             head = getattr(self.model, "lm_head", None)
             if head is not None:
-                head.packed_logits = pack_head(head)
+                head.packed_logits = pack_head(head, config.max_running_req)
         if resident:
             self._load_resident_experts(config, resident)
 
