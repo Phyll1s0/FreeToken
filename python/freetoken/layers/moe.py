@@ -344,8 +344,11 @@ class OffloadMoELayer(MoELayer):
                 i = cache.pool_of_layer[:self.layer_id].count(pool)
                 keep += (i + 1) * extra // layers - i * extra // layers
                 # External routers need not sort their weights. The slots stay valid until eviction.
-                low = topk_weights[0].argsort()[: k - keep]
-                cache.pool_state(self.layer_id)[1].index_fill_(0, topk_ids[0, low].long(), 0)
+                if keep < k:
+                    drop = topk_ids[0]
+                    if keep:
+                        drop = drop[topk_weights[0].argsort()[: k - keep]]
+                    cache.pool_state(self.layer_id)[1].index_fill_(0, drop.long(), 0)
         return self._expert_gemm(
             cache,
             hidden_states,
