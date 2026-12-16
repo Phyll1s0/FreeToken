@@ -86,6 +86,8 @@ def run_mxfp4_prefill_experts_t(
     top_k: int,
     hidden_act_alpha: float,
     swiglu_limit: float | None,
+    slot_for_expert: torch.Tensor | None = None,
+    down_stream: torch.cuda.Stream | None = None,
 ) -> torch.Tensor:
     """Prefill experts using the transposed weight layout shared with split-K decode
     ([E, K//2, N] blocks, [E, K//32, N] scales, N innermost). Uses
@@ -106,7 +108,7 @@ def run_mxfp4_prefill_experts_t(
         topk_ids = topk_ids.contiguous()
 
     num_tokens = hidden_states.shape[0]
-    num_weight_experts = gate_up_blocks_t.shape[0]
+    num_weight_experts = gate_up_blocks_t.shape[0] if slot_for_expert is None else slot_for_expert.numel()
     local_intermediate_size = gate_up_blocks_t.shape[2] // 2  # N = 2*I on the last axis
     hidden_size = hidden_states.shape[-1]
     config = try_get_optimal_moe_config(
@@ -123,6 +125,8 @@ def run_mxfp4_prefill_experts_t(
         config["BLOCK_SIZE_M"],
         num_weight_experts,
     )
+    if slot_for_expert is not None:
+        expert_ids = slot_for_expert[expert_ids.clamp(0, num_weight_experts - 1).long()]
 
     gate_up = torch.empty(
         (num_tokens, top_k, 2 * local_intermediate_size),
@@ -164,6 +168,8 @@ def run_mxfp4_prefill_experts_t(
         device=hidden_states.device,
         dtype=hidden_states.dtype,
     )
+    if down_stream is not None:
+        torch.cuda.current_stream(hidden_states.device).wait_stream(down_stream)
     mxfp4_fused_moe_kernel_t_triton(
         activated,
         down_blocks_t,

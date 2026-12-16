@@ -1199,10 +1199,17 @@ class OffloadMoeCache:
     def can_gather_prefill(self, tokens: int) -> bool:
         # Bound flashlib's quadratic dedup block for the single fixed-width query.
         return (
-            0 < tokens <= self.num_experts <= 256 and self.quant_format == "bf16"
+            0 < tokens <= self.num_experts <= 256
             and self.decode_target == "gpu" and not self.cpu_layer_ids and not self._unpinned_layers
             and self.layer_order is None and self.layer_layouts is None and len(self.pool_sizes) == 1
-            and self.source_runs is None and self.device.type == "cuda" and self.bank_schema == ("gate_up", "down")
+            and self.source_runs is None and self.device.type == "cuda"
+            and (
+                (self.quant_format == "bf16" and self.bank_schema == ("gate_up", "down")
+                 and self.bank_caches["gate_up"].dtype == torch.bfloat16)
+                or (self.quant_format == "mxfp4_triton" and self.bank_schema == (
+                    "gate_up", "gate_up_scale", "gate_up_bias", "down", "down_scale", "down_bias"
+                ))
+            )
         )
 
     def gather_prefill(self, layer_id: int, topk_ids: torch.Tensor) -> torch.Tensor:
@@ -1220,10 +1227,12 @@ class OffloadMoeCache:
         if self.prefill_copy_stream is None or not self._copy_fused_ok:
             self.copy_missing()
         else:
-            self.copy_missing(slice(0, 1))
+            # The supported layouts place each projection's weights and metadata together.
+            split = len(self.bank_schema) // 2
+            self.copy_missing(slice(0, split))
             self.prefill_copy_stream.wait_stream(torch.cuda.current_stream(self.device))
             with torch.cuda.stream(self.prefill_copy_stream):
-                self.copy_missing(slice(1, 2))
+                self.copy_missing(slice(split, None))
         return slots
 
     def ensure_experts(self, layer_id: int, expert_ids: torch.Tensor) -> None:

@@ -408,7 +408,7 @@ class OffloadMoELayer(MoELayer):
         topk_weights: torch.Tensor,
         topk_ids: torch.Tensor,
     ) -> torch.Tensor:
-        """Gather short BF16 chunks by route. Otherwise stream whole expert layers."""
+        """Gather short BF16 and GPT-OSS MXFP4 chunks by route. Otherwise stream whole expert layers."""
         cache = self.offload_cache
         assert cache is not None
         if cache.can_gather_prefill(hidden_states.shape[0]):
