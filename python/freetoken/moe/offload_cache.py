@@ -1196,6 +1196,36 @@ class OffloadMoeCache:
             self._prefill_buffer_has_release_event[buffer_id] = True
         self._prefill_buffer_released[buffer_id] = True
 
+    def can_gather_prefill(self, tokens: int) -> bool:
+        # Bound flashlib's quadratic dedup block for the single fixed-width query.
+        return (
+            0 < tokens <= self.num_experts <= 256 and self.quant_format == "bf16"
+            and self.decode_target == "gpu" and not self.cpu_layer_ids and not self._unpinned_layers
+            and self.layer_order is None and self.layer_layouts is None and len(self.pool_sizes) == 1
+            and self.source_runs is None and self.device.type == "cuda" and self.bank_schema == ("gate_up", "down")
+        )
+
+    def gather_prefill(self, layer_id: int, topk_ids: torch.Tensor) -> torch.Tensor:
+        """Return one pool slot per active expert, preserving the original routes for grouping."""
+        from freetoken.moe.offload_kernels import ensure_experts
+
+        active = torch.zeros(self.num_experts, device=self.device, dtype=torch.bool)
+        active.index_fill_(0, topk_ids.flatten().long(), True)
+        ids = torch.arange(self.num_experts, device=self.device, dtype=torch.int32)
+        # Pad inactive positions with a duplicate. The cache deduplicates and rewrites IDs in place.
+        slots = torch.where(active, ids, topk_ids[0, 0])
+        ensure_experts(self, layer_id, slots, prefill=True)
+        self._pending_src_layer = layer_id
+        self._pending_whole_layer = False
+        if self.prefill_copy_stream is None or not self._copy_fused_ok:
+            self.copy_missing()
+        else:
+            self.copy_missing(slice(0, 1))
+            self.prefill_copy_stream.wait_stream(torch.cuda.current_stream(self.device))
+            with torch.cuda.stream(self.prefill_copy_stream):
+                self.copy_missing(slice(1, 2))
+        return slots
+
     def ensure_experts(self, layer_id: int, expert_ids: torch.Tensor) -> None:
         from freetoken.moe.offload_kernels import ensure_experts
 
@@ -1379,7 +1409,7 @@ class OffloadMoeCache:
             "norm_entropy": norm_ent,
         }
 
-    def copy_missing(self) -> None:
+    def copy_missing(self, banks: slice = slice(None)) -> None:
         assert self.banks, "set_bank_sources must register the banks first"
         layer_id = self._pending_src_layer
         assert layer_id is not None, "no staged misses (ensure_experts/materialize_layer first)"
@@ -1416,9 +1446,9 @@ class OffloadMoeCache:
             # src_indices holds layer-local expert rows, resolved against this layer's
             # source pointers (layer_id is a static int per captured graph node).
             fast_index_copy_multi_jit(
-                self._copy_dst_ptrs if whole else self._copy_dst_ptrs_pool[self.pool_of_layer[layer_id]],
-                self._copy_src_ptrs[layer_id],
-                self._copy_feat_bytes[self.layer_layout[layer_id]],
+                (self._copy_dst_ptrs if whole else self._copy_dst_ptrs_pool[self.pool_of_layer[layer_id]])[banks],
+                self._copy_src_ptrs[layer_id][banks],
+                self._copy_feat_bytes[self.layer_layout[layer_id]][banks],
                 self.evict_slots,
                 self.src_indices,
                 self.num_indices,
