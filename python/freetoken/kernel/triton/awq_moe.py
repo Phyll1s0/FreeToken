@@ -9,7 +9,9 @@ import triton.language as tl
 def _project(X, Q, Z, S, Weights, Ids, Sorted, Experts, Padded, Y, routes,
              K: tl.constexpr, N: tl.constexpr, TOP_K: tl.constexpr,
              DOWN: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr):
-    m = tl.program_id(1)
+    pid = tl.program_id(0)
+    m = pid // (N // BN)
+    n = pid % (N // BN)
     if Sorted is None:
         row = tl.where(tl.arange(0, BM) == 0, m, routes)
         expert = tl.load(Ids + m).to(tl.int64)
@@ -19,9 +21,10 @@ def _project(X, Q, Z, S, Weights, Ids, Sorted, Experts, Padded, Y, routes,
         row = tl.load(Sorted + m * BM + tl.arange(0, BM))
         expert = tl.load(Experts + m).to(tl.int64)
 
+    row = row.to(tl.int64)
     src = row if DOWN else row // TOP_K
-    col = tl.program_id(0) * BN + tl.arange(0, BN)
-    word = tl.program_id(0) * (BN // 8) + tl.arange(0, BN // 8)
+    col = n * BN + tl.arange(0, BN)
+    word = n * (BN // 8) + tl.arange(0, BN // 8)
     lane = tl.arange(0, 8)
     # GEMM interleaves the first four nibbles with the last four.
     shift = (lane % 2) * 16 + (lane // 2) * 4
@@ -62,7 +65,7 @@ def awq_experts(x, weights, ids, banks, is_prefill):
     def project(role, a, n):
         y = x.new_empty((tokens, top_k, n))
         bn = 64 if is_prefill else 32
-        _project[(n // bn, blocks)](
+        _project[(blocks * (n // bn),)](
             a, banks[role], banks[role + "_zero"], banks[role + "_scale"],
             weights, ids, *order, y, routes, a.shape[-1], n, top_k, role == "down", bm, bn,
         )
