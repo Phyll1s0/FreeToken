@@ -1,5 +1,6 @@
 import triton
 import triton.language as tl
+from triton.language import target_info
 
 
 # ── Split-K expert GEMV (transposed weight layout [E, K_bytes, N]) ──────────
@@ -7,13 +8,41 @@ import triton.language as tl
 # (route, expert); splitting the K
 # reduction across NUM_K_SPLITS programs gives the occupancy needed at M=1, and
 # storing the weights with N innermost (stride 1) makes the per-program load
-# coalesced. fp4 values come from a 16-entry LUT; the e8m0 scale is built by
+# coalesced. FP4 values are unpacked in registers on CUDA; the e8m0 scale is built by
 # placing the exponent into the float32 exponent field (no SFU exp2).
 
 
 @triton.jit
-def _fp4_table_lut(nibble, lut_ptr):
-    return tl.load(lut_ptr + nibble)
+def _unpack_fp4x4(word, lut_ptr):
+    if not target_info.is_cuda():
+        return (
+            tl.load(lut_ptr + (word & 15)),
+            tl.load(lut_ptr + ((word >> 4) & 15)),
+            tl.load(lut_ptr + ((word >> 8) & 15)),
+            tl.load(lut_ptr + ((word >> 12) & 15)),
+        )
+    # Each E2M1 magnitude has a zero low byte in FP16. Select the four high bytes
+    # together, restore the signs, then widen exactly for the FP32 dot product.
+    a, b, c, d = tl.inline_asm_elementwise(
+        """{
+        .reg .b32 i, h, s, t, p, q;
+        and.b32 i, $4, 0x7777;
+        prmt.b32 h, 0x3e3c3800, 0x46444240, i;
+        shl.b32 t, $4, 4;
+        prmt.b32 s, $4, t, 0x9d8c;
+        lop3.b32 h, s, 0x80808080, h, 0xea;
+        prmt.b32 p, 0, h, 0x5040;
+        prmt.b32 q, 0, h, 0x7060;
+        mov.b32 {$0, $1}, p;
+        mov.b32 {$2, $3}, q;
+        }""",
+        constraints="=h,=h,=h,=h,r",
+        args=[word],
+        dtype=(tl.float16, tl.float16, tl.float16, tl.float16),
+        is_pure=True,
+        pack=1,
+    )
+    return a.to(tl.float32), b.to(tl.float32), c.to(tl.float32), d.to(tl.float32)
 
 
 @triton.jit
@@ -78,10 +107,11 @@ def mxfp4_splitk_gemv_kernel(
             ).to(tl.int32)
             x_lo = tl.load(x_ptr + x_base + kg * 32 + kk * 2).to(tl.float32)
             x_hi = tl.load(x_ptr + x_base + kg * 32 + kk * 2 + 1).to(tl.float32)
-            acc_even += _fp4_table_lut(w_pair & 0x0F, lut_ptr) * scale_even * x_lo
-            acc_even += _fp4_table_lut((w_pair >> 4) & 0x0F, lut_ptr) * scale_even * x_hi
-            acc_odd += _fp4_table_lut((w_pair >> 8) & 0x0F, lut_ptr) * scale_odd * x_lo
-            acc_odd += _fp4_table_lut((w_pair >> 12) & 0x0F, lut_ptr) * scale_odd * x_hi
+            even_lo, even_hi, odd_lo, odd_hi = _unpack_fp4x4(w_pair, lut_ptr)
+            acc_even += even_lo * scale_even * x_lo
+            acc_even += even_hi * scale_even * x_hi
+            acc_odd += odd_lo * scale_odd * x_lo
+            acc_odd += odd_hi * scale_odd * x_hi
     acc = tl.reshape(tl.join(acc_even, acc_odd), (BLOCK_N,))
 
     if HAS_BIAS and pid_k == 0:
