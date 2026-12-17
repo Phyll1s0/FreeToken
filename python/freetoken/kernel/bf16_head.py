@@ -36,8 +36,7 @@ def pack_head(layer, max_rows):
         return None
     runs = [jit.host().row_logits_bind(h, n, k, t) for h, t in zip(projects, tiles_per_warp)]
     restore = jit.host().expand_head_bind(expand, n, k)
-    layer.head_rows = rows
-    layer.head_extra = extra[:size].clone()
+    layer.head_rows, layer.head_extra = rows, extra[:size].clone()
     del layer.weight
 
     def logits(head, x):

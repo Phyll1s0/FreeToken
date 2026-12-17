@@ -800,7 +800,12 @@ class Engine:
 
             head = getattr(self.model, "lm_head", None)
             if head is not None:
-                head.packed_logits = pack_head(head, config.max_running_req)
+                try:
+                    head.packed_logits = pack_head(head, config.max_running_req)
+                except torch.OutOfMemoryError:
+                    if getattr(head, "weight", None) is None:
+                        raise
+                    logger.warning_rank0("Insufficient memory to pack the BF16 LM head. Keeping the original weight.")
         if resident:
             self._load_resident_experts(config, resident)
 
