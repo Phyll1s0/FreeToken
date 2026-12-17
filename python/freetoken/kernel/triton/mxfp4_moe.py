@@ -21,30 +21,28 @@ def _unpack_fp4x4(word, lut_ptr):
             tl.load(lut_ptr + ((word >> 8) & 15)),
             tl.load(lut_ptr + ((word >> 12) & 15)),
         )
-    # For the eight E2M1 magnitudes, bytes 0 and 1 of FP32 are zero.
-    # Extend the four sign bits into bytes, merge them once, then interleave the two high bytes.
-    return tl.inline_asm_elementwise(
+    # Each E2M1 magnitude has a zero low byte in FP16. Select the four high bytes
+    # together, restore the signs, then widen exactly for the FP32 dot product.
+    a, b, c, d = tl.inline_asm_elementwise(
         """{
-        .reg .b32 i, h, l, s, t, p, q;
+        .reg .b32 i, h, s, t, p, q;
         and.b32 i, $4, 0x7777;
-        prmt.b32 l, 0xc0800000, 0xc0804000, i;
-        prmt.b32 h, 0x3f3f3f00, 0x40404040, i;
+        prmt.b32 h, 0x3e3c3800, 0x46444240, i;
         shl.b32 t, $4, 4;
         prmt.b32 s, $4, t, 0x9d8c;
         lop3.b32 h, s, 0x80808080, h, 0xea;
-        prmt.b32 p, l, h, 0x5140;
-        prmt.b32 q, l, h, 0x7362;
-        shl.b32 $0, p, 16;
-        and.b32 $1, p, 0xffff0000;
-        shl.b32 $2, q, 16;
-        and.b32 $3, q, 0xffff0000;
+        prmt.b32 p, 0, h, 0x5040;
+        prmt.b32 q, 0, h, 0x7060;
+        mov.b32 {$0, $1}, p;
+        mov.b32 {$2, $3}, q;
         }""",
-        constraints="=r,=r,=r,=r,r",
+        constraints="=h,=h,=h,=h,r",
         args=[word],
-        dtype=(tl.float32, tl.float32, tl.float32, tl.float32),
+        dtype=(tl.float16, tl.float16, tl.float16, tl.float16),
         is_pure=True,
         pack=1,
     )
+    return a.to(tl.float32), b.to(tl.float32), c.to(tl.float32), d.to(tl.float32)
 
 
 @triton.jit
