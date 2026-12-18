@@ -28,15 +28,22 @@ def pack_head(layer, max_rows):
         *(f"row_logits<{n},{k},{t}>" for t in tiles_per_warp),
     ])
     rows = w.new_empty((1, n * k // 256 * 97), dtype=torch.int32)
-    extra = rows.new_empty(n * k // 8)
+    # Count overflow words without reserving a worst-case correction table.
+    encode = jit.host().pack_head_rows_bind(pack, n, k)
+    extra = rows.new_empty(0)
     used = rows.new_zeros(1)
-    jit.host().pack_head_rows_bind(pack, n, k)(w, rows, extra, used)
+    encode(w, rows, extra, used)
     size = used.item()
     if rows.nbytes + size * extra.element_size() >= w.nbytes:
         return None
+    if size:
+        extra = rows.new_empty(size)
+        encode(w, rows, extra, used.zero_())
+        if used.item() != size:
+            return None
     runs = [jit.host().row_logits_bind(h, n, k, t) for h, t in zip(projects, tiles_per_warp)]
     restore = jit.host().expand_head_bind(expand, n, k)
-    layer.head_rows, layer.head_extra = rows, extra[:size].clone()
+    layer.head_rows, layer.head_extra = rows, extra
     del layer.weight
 
     def logits(head, x):

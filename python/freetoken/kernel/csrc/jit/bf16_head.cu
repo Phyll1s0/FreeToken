@@ -8,7 +8,7 @@ constexpr Word base = 108u << 7;
 constexpr Word full = 0xffffffffu;
 
 template <int N, int K>
-__global__ void pack_head_rows(const Bits *input, Word *rows, Word *extra, Word *used) {
+__global__ void pack_head_rows(const Bits *input, Word *rows, Word *extra, Word *used, int64_t capacity) {
   constexpr Word tiles = N * K / 256;
   const Word tile = blockIdx.x * 4 + threadIdx.x / 32;
   const Word lane = threadIdx.x % 32;
@@ -41,7 +41,7 @@ __global__ void pack_head_rows(const Bits *input, Word *rows, Word *extra, Word 
   if (count > 2) {
     Word offset = lane == 0 ? atomicAdd(used, 32u) : 0;
     offset = __shfl_sync(full, offset, 0);
-    extra[offset + lane] = mask;
+    if (offset + lane < capacity) extra[offset + lane] = mask;
     header = 0x80000000u | offset;
   } else if (count) {
     first = __reduce_min_sync(full, first);

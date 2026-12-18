@@ -9,7 +9,7 @@ namespace {
 
 using namespace host;
 using tvm::ffi::TensorView;
-using Pack = Kernel<void(const void *, void *, void *, void *)>;
+using Pack = Kernel<void(const void *, void *, void *, void *, int64_t)>;
 
 void check_bf16(TensorView t) {
   const auto dt = t.dtype();
@@ -23,10 +23,11 @@ tvm::ffi::Function pack_head_rows_bind(int64_t handle, int64_t n, int64_t k) {
     check_bf16(x);
     TensorMatcher({n, k}).with_device<kDLCUDA>(d).verify(x);
     TensorMatcher({1, n * k / 256 * 97}).with_dtype<int32_t>().with_device<kDLCUDA>(d).verify(rows);
-    TensorMatcher({n * k / 8}).with_dtype<int32_t>().with_device<kDLCUDA>(d).verify(extra);
+    auto capacity = SymbolicSize{"capacity"};
+    TensorMatcher({capacity}).with_dtype<int32_t>().with_device<kDLCUDA>(d).verify(extra);
     TensorMatcher({1}).with_dtype<int32_t>().with_device<kDLCUDA>(d).verify(used);
     LaunchKernel(n * k / 1024, 128, d.unwrap())(
-        kernel, x.data_ptr(), rows.data_ptr(), extra.data_ptr(), used.data_ptr());
+        kernel, x.data_ptr(), rows.data_ptr(), extra.data_ptr(), used.data_ptr(), capacity.unwrap());
   });
 }
 
