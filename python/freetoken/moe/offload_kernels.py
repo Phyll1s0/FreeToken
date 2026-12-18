@@ -38,11 +38,16 @@ def ensure_experts(cache, layer_id: int, expert_ids: torch.Tensor, *, prefill: b
     downstream GEMM depends on.
     """
     id_of_slot, usage = cache.pool_state(layer_id)
+    priority = usage
+    if prefill and cache.cache_size < cache.num_layers * cache.num_experts:
+        # Prefer evicting visited layers. Subtract the same offset to preserve their LRU order.
+        visited = id_of_slot < (layer_id + 1) * cache.num_experts
+        priority = torch.where(visited, usage - cache.step - 1, usage)
     lru_ensure(
         expert_ids,
         cache.slot_for_id.view(-1),
         id_of_slot,
-        usage,
+        priority,
         cache.step,
         expert_ids,
         cache.src_indices,
@@ -51,6 +56,9 @@ def ensure_experts(cache, layer_id: int, expert_ids: torch.Tensor, *, prefill: b
         stats=cache.lru_stats[layer_id] if cache.collect_stats and not prefill else None,
         id_base=layer_id * cache.num_experts,
     )
+    if priority is not usage:
+        # Only slots touched by this lookup have the new timestamp.
+        torch.where(priority == cache.step, cache.step, usage, out=usage)
 
 
 class HybridRoutes(NamedTuple):
