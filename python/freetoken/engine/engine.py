@@ -801,7 +801,8 @@ class Engine:
             head = getattr(self.model, "lm_head", None)
             if head is not None:
                 try:
-                    head.packed_logits = pack_head(head, config.max_running_req)
+                    graph_bs = _determine_cuda_graph_bs(config.cuda_graph_bs, config.cuda_graph_max_bs, self._baseline_free)
+                    head.packed_logits = pack_head(head, max(config.max_running_req, max(graph_bs, default=0)))
                 except torch.OutOfMemoryError:
                     if getattr(head, "weight", None) is None:
                         raise
