@@ -37,8 +37,12 @@ class FusedMoEKernel(MoEKernel):
         from freetoken.moe.fused import fused_experts_decode_impl, fused_experts_impl
 
         # the resident layer runs the in-place prefill kernel for both phases
+        args = (x, view.tensors["gate_up"], view.tensors["down"], topk_weights, topk_ids,
+                layer.activation, layer.apply_router_weight_on_input, float(layer.alpha), limit_or_inf(layer))
+        if is_prefill and view.slots is not None:
+            return fused_experts_impl(*args, slot_for_expert=view.slots, down_stream=layer.offload_cache.prefill_copy_stream)
         impl = fused_experts_impl if is_prefill or is_resident(layer) else fused_experts_decode_impl
-        return impl(x, view.tensors["gate_up"], view.tensors["down"], topk_weights, topk_ids, layer.activation, layer.apply_router_weight_on_input, float(layer.alpha), limit_or_inf(layer))
+        return impl(*args)
 
 
 @register_method(QuantKind.NONE, LayerKind.MOE)

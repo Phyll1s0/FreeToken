@@ -28,7 +28,7 @@ _HYBRID_FETCH_SEED = 0
 _HYBRID_EVICT_CHUNK = 8192
 
 
-def ensure_experts(cache, layer_id: int, expert_ids: torch.Tensor) -> None:
+def ensure_experts(cache, layer_id: int, expert_ids: torch.Tensor, *, prefill: bool = False) -> None:
     """Make this layer's routed experts resident; rewrite ``expert_ids`` to slot ids.
 
     Delegates to flashlib's slot cache. ``id_base`` maps this layer's expert ids into the
@@ -38,19 +38,27 @@ def ensure_experts(cache, layer_id: int, expert_ids: torch.Tensor) -> None:
     downstream GEMM depends on.
     """
     id_of_slot, usage = cache.pool_state(layer_id)
+    priority = usage
+    if prefill and cache.cache_size < cache.num_layers * cache.num_experts:
+        # Prefer evicting visited layers. Subtract the same offset to preserve their LRU order.
+        visited = id_of_slot < (layer_id + 1) * cache.num_experts
+        priority = torch.where(visited, usage - cache.step - 1, usage)
     lru_ensure(
         expert_ids,
         cache.slot_for_id.view(-1),
         id_of_slot,
-        usage,
+        priority,
         cache.step,
         expert_ids,
         cache.src_indices,
         cache.evict_slots,
         cache.num_indices,
-        stats=cache.lru_stats[layer_id] if cache.collect_stats else None,
+        stats=cache.lru_stats[layer_id] if cache.collect_stats and not prefill else None,
         id_base=layer_id * cache.num_experts,
     )
+    if priority is not usage:
+        # Only slots touched by this lookup have the new timestamp.
+        torch.where(priority == cache.step, cache.step, usage, out=usage)
 
 
 class HybridRoutes(NamedTuple):

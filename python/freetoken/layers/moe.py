@@ -408,12 +408,16 @@ class OffloadMoELayer(MoELayer):
         topk_weights: torch.Tensor,
         topk_ids: torch.Tensor,
     ) -> torch.Tensor:
-        """Prefill movement: stream whole layers -- double-buffered behind the
-        previous layer's GEMMs when ``prefill_overlap`` is on, else a synchronous
-        ``materialize_layer``. In both, position == expert id, so the routing ids
-        pass through unmapped."""
+        """Gather short BF16 and GPT-OSS MXFP4 chunks by route. Otherwise stream whole expert layers."""
         cache = self.offload_cache
         assert cache is not None
+        if cache.can_gather_prefill(hidden_states.shape[0]):
+            slots = cache.gather_prefill(self.layer_id, topk_ids)
+            return self._expert_gemm(
+                cache, hidden_states, topk_weights, topk_ids,
+                views=cache.pool_bank_views(self.layer_id), n=self.num_experts,
+                alphas=None, is_prefill=True, slots=slots,
+            )
         step = cache.prefill_step(self.layer_id)
         if cache.prefill_overlap:
             views = self._wait_prefill_overlap(cache, step)
@@ -469,12 +473,13 @@ class OffloadMoELayer(MoELayer):
         n: int | None,
         alphas: tuple[torch.Tensor, torch.Tensor] | None,
         is_prefill: bool,
+        slots: torch.Tensor | None = None,
     ) -> torch.Tensor:
         from freetoken.moe.legacy_format import canonical_role  # legacy_format imports this package
 
         view = ExpertView(
             {canonical_role(name): t for name, t in zip(cache.bank_schema, views)},
-            slots=None if n is not None else topk_ids, n=n, alphas=alphas,
+            slots=slots if n is not None else topk_ids, n=n, alphas=alphas,
         )
         return self.quant_method.apply(
             hidden_states, topk_weights, topk_ids, view, layer=self, is_prefill=is_prefill

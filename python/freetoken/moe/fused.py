@@ -212,6 +212,8 @@ def fused_experts_impl(
     act_limit: float = float("inf"),
     w1_bias: torch.Tensor | None = None,
     w2_bias: torch.Tensor | None = None,
+    slot_for_expert: torch.Tensor | None = None,
+    down_stream: torch.cuda.Stream | None = None,
 ) -> torch.Tensor:
     """Returns ``hidden_states`` itself, overwritten with the routed output. A caller that
     still needs the input afterwards (a shared expert, a residual) must read it BEFORE this
@@ -231,11 +233,13 @@ def fused_experts_impl(
     assert (w1_bias is None and w2_bias is None) or not apply_router_weight_on_input, "per-expert biases need the router weight on the output"
     num_tokens, _ = hidden_states.shape
     E, N, _ = w1.shape
+    if slot_for_expert is not None:
+        E = slot_for_expert.numel()
     M = num_tokens
     get_config_func = functools.partial(
         try_get_optimal_moe_config,
-        w1.shape,
-        (w2.shape[0], w2.shape[1], w2.shape[2] - padded_size),
+        (E, N, w1.shape[2]),
+        (E, w2.shape[1], w2.shape[2] - padded_size),
         topk_ids.shape[1],
     )
     config = get_config_func(M)
@@ -274,6 +278,9 @@ def fused_experts_impl(
     sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(
         curr_topk_ids, config["BLOCK_SIZE_M"], E
     )
+    if slot_for_expert is not None:
+        # Group by logical expert. Only the weight row changes. Unused tail blocks may be uninitialized.
+        expert_ids = slot_for_expert[expert_ids.clamp(0, E - 1).long()]
 
     fused_moe_kernel_triton(
         curr_hidden_states,
@@ -293,6 +300,8 @@ def fused_experts_impl(
         # gpt-oss: the expert's gate/up bias is added before the gated activation
         intermediate_cache1 += w1_bias[curr_topk_ids]
     gated_act_and_mul(activation, intermediate_cache1.view(-1, N), intermediate_cache2, alpha=act_alpha, limit=act_limit)
+    if down_stream is not None:
+        torch.cuda.current_stream(hidden_states.device).wait_stream(down_stream)
     fused_moe_kernel_triton(
         intermediate_cache2,
         w2,
