@@ -17,6 +17,8 @@ class AwqConfig(QuantConfig):
                 or q.get("group_size") != 128 or q.get("zero_point") is not True
                 or str(q.get("version")).lower() != "gemm"):
             raise NotImplementedError("AWQ requires Qwen3-MoE W4 GEMM with group size 128 and explicit zero points")
+        if cfg_get(hf_config, "hidden_act", "silu") not in ("silu", "swish"):
+            raise NotImplementedError("Qwen3-MoE AWQ requires a SiLU expert activation")
 
     def scheme_for_name(self, name: str) -> QuantScheme | None:
         return self.SCHEME if name.endswith(".experts") or ".experts." in name else None
