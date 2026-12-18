@@ -87,6 +87,7 @@ class ParallelLMHead(VocabParallelEmbedding):
         self.has_bias = bias
         self.prefix = prefix
         self.tied_embedding = tied_embedding
+        self.packed_logits = None
         assert (tied_embedding is not None) == tie_word_embeddings
         if tied_embedding is not None and tied_embedding.quant_method.online:
             # the head multiplies by the whole table every step, which an online table would decode in full each time
@@ -180,6 +181,8 @@ class ParallelLMHead(VocabParallelEmbedding):
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:
         """``num_embeddings`` logits for each row of ``x``; reads no batch state."""
+        if self.packed_logits is not None:
+            return self.packed_logits(self, x)
         if self.tied_embedding is not None:
             logits = self.tied_embedding.quant_method.logits(self.tied_embedding, x, self.bias)
         else:

@@ -798,6 +798,18 @@ class Engine:
         if config.speculative_algorithm is not None:
             _spec_runner().prepare_target(config, self.model)
         finalize_quant(self.model)
+        if os.getenv("FREETOKEN_PACK_BF16_HEAD") == "1" and config.speculative_algorithm is None:
+            from freetoken.kernel.bf16_head import pack_head
+
+            head = getattr(self.model, "lm_head", None)
+            if head is not None:
+                try:
+                    graph_bs = _determine_cuda_graph_bs(config.cuda_graph_bs, config.cuda_graph_max_bs, self._baseline_free)
+                    head.packed_logits = pack_head(head, max(config.max_running_req, max(graph_bs, default=0)))
+                except torch.OutOfMemoryError:
+                    if getattr(head, "weight", None) is None:
+                        raise
+                    logger.warning_rank0("Insufficient memory to pack the BF16 LM head. Keeping the original weight.")
         if resident:
             self._load_resident_experts(config, resident)
 
