@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["routes"])
 def _project(X, Q, Z, S, Weights, Ids, Sorted, Experts, Padded, Y, routes,
              K: tl.constexpr, N: tl.constexpr, TOP_K: tl.constexpr,
              DOWN: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr):
